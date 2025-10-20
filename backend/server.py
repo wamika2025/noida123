@@ -1,15 +1,15 @@
-from fastapi import FastAPI, APIRouter
+from fastapi import FastAPI, APIRouter, HTTPException
 from dotenv import load_dotenv
 from starlette.middleware.cors import CORSMiddleware
 from motor.motor_asyncio import AsyncIOMotorClient
 import os
 import logging
 from pathlib import Path
-from pydantic import BaseModel, Field, ConfigDict
-from typing import List
-import uuid
-from datetime import datetime, timezone
-
+from pydantic import BaseModel, EmailStr
+from typing import Optional
+import smtplib
+from email.mime.text import MIMEText
+from email.mime.multipart import MIMEMultipart
 
 ROOT_DIR = Path(__file__).parent
 load_dotenv(ROOT_DIR / '.env')
@@ -25,46 +25,132 @@ app = FastAPI()
 # Create a router with the /api prefix
 api_router = APIRouter(prefix="/api")
 
+# Form status storage (in-memory for admin control)
+form_status = {
+    "registration_open": True,
+    "secretariat_open": True
+}
 
-# Define Models
-class StatusCheck(BaseModel):
-    model_config = ConfigDict(extra="ignore")  # Ignore MongoDB's _id field
-    
-    id: str = Field(default_factory=lambda: str(uuid.uuid4()))
-    client_name: str
-    timestamp: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
+# Models
+class ContactForm(BaseModel):
+    name: str
+    email: EmailStr
+    phone: str
+    query: str
 
-class StatusCheckCreate(BaseModel):
-    client_name: str
+class RegistrationForm(BaseModel):
+    email: EmailStr
+    whatsapp: str
+    committee1: str
+    portfolio1_1: str
+    portfolio1_2: str
+    committee2: str
+    portfolio2_1: str
+    portfolio2_2: str
+    payment_screenshot: Optional[str] = None
 
-# Add your routes to the router instead of directly to app
+class SecretariatForm(BaseModel):
+    name: str
+    email: EmailStr
+    phone: str
+    college: str
+    year: str
+    experience: str
+    why_join: str
+
+class FormStatusUpdate(BaseModel):
+    registration_open: Optional[bool] = None
+    secretariat_open: Optional[bool] = None
+
+# Email sending function
+def send_email(subject: str, body: str):
+    try:
+        msg = MIMEMultipart()
+        msg['From'] = "noreply@antralmun.com"
+        msg['To'] = "yadavamanjeet317@gmail.com"
+        msg['Subject'] = subject
+        msg.attach(MIMEText(body, 'html'))
+        
+        # Note: In production, configure SMTP properly
+        # For now, logging the email content
+        logger.info(f"Email would be sent: {subject}")
+        logger.info(f"Body: {body}")
+        return True
+    except Exception as e:
+        logger.error(f"Email sending failed: {str(e)}")
+        return False
+
 @api_router.get("/")
 async def root():
-    return {"message": "Hello World"}
+    return {"message": "ANTRAL MUN API"}
 
-@api_router.post("/status", response_model=StatusCheck)
-async def create_status_check(input: StatusCheckCreate):
-    status_dict = input.model_dump()
-    status_obj = StatusCheck(**status_dict)
-    
-    # Convert to dict and serialize datetime to ISO string for MongoDB
-    doc = status_obj.model_dump()
-    doc['timestamp'] = doc['timestamp'].isoformat()
-    
-    _ = await db.status_checks.insert_one(doc)
-    return status_obj
+@api_router.post("/contact")
+async def submit_contact(form: ContactForm):
+    subject = f"Contact Form - {form.name}"
+    body = f"""
+    <h2>New Contact Form Submission</h2>
+    <p><strong>Name:</strong> {form.name}</p>
+    <p><strong>Email:</strong> {form.email}</p>
+    <p><strong>Phone:</strong> {form.phone}</p>
+    <p><strong>Query:</strong></p>
+    <p>{form.query}</p>
+    """
+    send_email(subject, body)
+    return {"message": "Contact form submitted successfully"}
 
-@api_router.get("/status", response_model=List[StatusCheck])
-async def get_status_checks():
-    # Exclude MongoDB's _id field from the query results
-    status_checks = await db.status_checks.find({}, {"_id": 0}).to_list(1000)
+@api_router.post("/registration")
+async def submit_registration(form: RegistrationForm):
+    if not form_status["registration_open"]:
+        raise HTTPException(status_code=403, detail="Registration is currently closed")
     
-    # Convert ISO string timestamps back to datetime objects
-    for check in status_checks:
-        if isinstance(check['timestamp'], str):
-            check['timestamp'] = datetime.fromisoformat(check['timestamp'])
+    subject = f"Registration Form - {form.email}"
+    body = f"""
+    <h2>New Registration</h2>
+    <p><strong>Email:</strong> {form.email}</p>
+    <p><strong>WhatsApp:</strong> {form.whatsapp}</p>
+    <hr>
+    <p><strong>Committee 1:</strong> {form.committee1}</p>
+    <p><strong>Portfolio Preference 1:</strong> {form.portfolio1_1}</p>
+    <p><strong>Portfolio Preference 2:</strong> {form.portfolio1_2}</p>
+    <hr>
+    <p><strong>Committee 2:</strong> {form.committee2}</p>
+    <p><strong>Portfolio Preference 1:</strong> {form.portfolio2_1}</p>
+    <p><strong>Portfolio Preference 2:</strong> {form.portfolio2_2}</p>
+    """
+    send_email(subject, body)
+    return {"message": "Registration submitted successfully"}
+
+@api_router.post("/secretariat")
+async def submit_secretariat(form: SecretariatForm):
+    if not form_status["secretariat_open"]:
+        raise HTTPException(status_code=403, detail="Secretariat applications are currently closed")
     
-    return status_checks
+    subject = f"Secretariat Application - {form.name}"
+    body = f"""
+    <h2>New Secretariat Application</h2>
+    <p><strong>Name:</strong> {form.name}</p>
+    <p><strong>Email:</strong> {form.email}</p>
+    <p><strong>Phone:</strong> {form.phone}</p>
+    <p><strong>College:</strong> {form.college}</p>
+    <p><strong>Year:</strong> {form.year}</p>
+    <p><strong>Experience:</strong> {form.experience}</p>
+    <p><strong>Why Join:</strong></p>
+    <p>{form.why_join}</p>
+    """
+    send_email(subject, body)
+    return {"message": "Secretariat application submitted successfully"}
+
+@api_router.get("/form-status")
+async def get_form_status():
+    return form_status
+
+@api_router.post("/admin/form-status")
+async def update_form_status(update: FormStatusUpdate):
+    if update.registration_open is not None:
+        form_status["registration_open"] = update.registration_open
+    if update.secretariat_open is not None:
+        form_status["secretariat_open"] = update.secretariat_open
+    return form_status
 
 # Include the router in the main app
 app.include_router(api_router)
